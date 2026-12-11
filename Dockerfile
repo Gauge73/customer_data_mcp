@@ -6,7 +6,7 @@ WORKDIR /app
 # Install Python deps needed only for the loader
 COPY pyproject.toml .
 RUN pip install --no-cache-dir hatchling && \
-    pip install --no-cache-dir "mcp[cli]>=1.0.0"
+    pip install --no-cache-dir "mcp[cli]>=1.0.0,<2"
 
 # Copy loader script
 COPY scripts/ scripts/
@@ -30,7 +30,7 @@ WORKDIR /app
 
 # Install runtime deps
 COPY pyproject.toml .
-RUN pip install --no-cache-dir "mcp[cli]>=1.0.0" "uvicorn>=0.30.0"
+RUN pip install --no-cache-dir "mcp[cli]>=1.0.0,<2" "uvicorn>=0.30.0"
 
 # Copy application source
 COPY src/ src/
