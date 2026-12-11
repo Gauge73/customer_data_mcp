@@ -5,16 +5,25 @@ Exposes CRUD and search tools over a SQLite database of synthetic customer recor
 Transport:
   - stdio  (default): launched by MCP clients such as Claude Desktop
   - http   (HTTP/SSE): set MCP_TRANSPORT=http and optionally MCP_PORT (default 8080)
+
+Set NEVER_STREAM=true (HTTP transport only) to never send text/event-stream
+responses: POST requests get a single application/json reply, and GET requests
+for the server-initiated SSE stream are answered with 405 Method Not Allowed.
 """
 
 import os
+
+import uvicorn
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.server import TransportSecuritySettings
 from starlette.requests import Request
 from starlette.responses import JSONResponse
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 import src.db as db
+
+NEVER_STREAM = os.environ.get("NEVER_STREAM", "").strip().lower() in ("1", "true", "yes", "on")
 
 mcp = FastMCP(
     "customer-data",
@@ -23,6 +32,8 @@ mcp = FastMCP(
         "All data is fictional and for demonstration purposes only."
     ),
     transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+    # Answer POSTs with a single application/json body instead of an SSE stream.
+    json_response=NEVER_STREAM,
 )
 
 
@@ -218,13 +229,45 @@ async def health(request: Request) -> JSONResponse:
     return JSONResponse({"status": "ok"})
 
 
+class RejectSSEGet:
+    """ASGI middleware that refuses GET on the MCP endpoint.
+
+    A GET there opens the standalone server-to-client SSE stream, which
+    json_response does not disable. The MCP spec allows a server that does not
+    offer that stream to answer 405 Method Not Allowed instead.
+    """
+
+    def __init__(self, app: ASGIApp, path: str) -> None:
+        self.app = app
+        self.path = path.rstrip("/")
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if (
+            scope["type"] == "http"
+            and scope["method"] == "GET"
+            and scope["path"].rstrip("/") == self.path
+        ):
+            response = JSONResponse(
+                {"error": "Method Not Allowed: SSE streaming is disabled"},
+                status_code=405,
+                headers={"Allow": "POST, DELETE"},
+            )
+            await response(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
 def main() -> None:
     transport = os.environ.get("MCP_TRANSPORT", "stdio")
     if transport == "http":
         port = int(os.environ.get("MCP_PORT", "8080"))
         mcp.settings.host = "0.0.0.0"
         mcp.settings.port = port
-        mcp.run(transport="streamable-http")
+        if NEVER_STREAM:
+            app = RejectSSEGet(mcp.streamable_http_app(), mcp.settings.streamable_http_path)
+            uvicorn.run(app, host=mcp.settings.host, port=port, log_level=mcp.settings.log_level.lower())
+        else:
+            mcp.run(transport="streamable-http")
     else:
         mcp.run(transport="stdio")
 
